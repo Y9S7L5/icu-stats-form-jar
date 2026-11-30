@@ -9,7 +9,6 @@ import com.smartcare.backend.hljld.HljldUtils;
 import org.bson.Document;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -97,7 +96,6 @@ public class AssessmentPendingService {
             dischargeCriteria,
             Criteria.where("status").ne("invalid")
         ));
-        patientQuery.with(Sort.by(Sort.Direction.ASC, "hisBed"));
         List<Document> patientDocs = mongoTemplate.find(patientQuery, Document.class, "patient");
 
         // pid 反查索引：评分记录的 pid 可能是 id/_id/pid/hisPid 中任一值
@@ -124,6 +122,10 @@ public class AssessmentPendingService {
                 if (key != null) keyToPrimary.putIfAbsent(key, primary);
             }
         }
+
+        // 床号升序（数值序）：Mongo 对 hisBed 是字符串排序（"2" 会排在 "19" 后），
+        // 不能依赖，改在内存按数字段数值比较排序
+        patients.sort(AssessmentPendingService::compareBed);
 
         AssessmentPendingResponse response = new AssessmentPendingResponse();
         response.setGeneratedAt(OffsetDateTime.now(ZONE).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
@@ -277,6 +279,42 @@ public class AssessmentPendingService {
         double ms = HljldUtils.databaseTimeValue(value);
         if (Double.isNaN(ms)) return value == null ? null : String.valueOf(value);
         return OffsetDateTime.ofInstant(Instant.ofEpochMilli((long) ms), ZONE).format(TIME_FMT);
+    }
+
+    /**
+     * 床号升序比较：连续数字段按数值比（"2" < "10"），其余字符按字典序，
+     * 前缀相同则短者在前。兼容纯数字床号与带文字床号（如 "抢2"）。
+     */
+    private static int compareBed(PatientRow a, PatientRow b) {
+        String x = a.getBed() == null ? "" : a.getBed();
+        String y = b.getBed() == null ? "" : b.getBed();
+        int i = 0, j = 0;
+        while (i < x.length() && j < y.length()) {
+            char cx = x.charAt(i), cy = y.charAt(j);
+            if (Character.isDigit(cx) && Character.isDigit(cy)) {
+                int si = i, sj = j;
+                while (i < x.length() && Character.isDigit(x.charAt(i))) i++;
+                while (j < y.length() && Character.isDigit(y.charAt(j))) j++;
+                String nx = stripLeadingZeros(x.substring(si, i));
+                String ny = stripLeadingZeros(y.substring(sj, j));
+                int cmp = nx.length() != ny.length()
+                    ? Integer.compare(nx.length(), ny.length())
+                    : nx.compareTo(ny);
+                if (cmp != 0) return cmp;
+            } else {
+                if (cx != cy) return Character.compare(cx, cy);
+                i++;
+                j++;
+            }
+        }
+        return Integer.compare(x.length() - i, y.length() - j);
+    }
+
+    /** 去掉数字串前导零（保留至少一位），供数值长度比较 */
+    private static String stripLeadingZeros(String s) {
+        int k = 0;
+        while (k < s.length() - 1 && s.charAt(k) == '0') k++;
+        return s.substring(k);
     }
 
     private static String str(Object v) {
