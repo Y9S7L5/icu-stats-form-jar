@@ -20,7 +20,8 @@
 
   <!-- 右侧：审核签名、页码和打印 -->
   <div class="toolbar-right">
-    <span class="auditor-field">
+    <!-- 无场次时不提供审核签名选择 -->
+    <span class="auditor-field" *ngIf="selectedSession">
       <span class="auditor-label">审核护士签名：</span>
       <span class="auditor-combo">
         <input class="auditor-input" type="text" [(ngModel)]="auditorQuery"
@@ -94,7 +95,7 @@
       </tbody>
     </table>
 
-    <div class="review-sign" *ngIf="page.index === pages.length">审核护士签名：{{ auditorName || '__________' }}</div>
+    <div class="review-sign" *ngIf="selectedSession && page.index === pages.length">审核护士签名：{{ auditorName || '__________' }}</div>
     <div class="sheet-pageno">第 {{page.index}} 页</div>
   </section>
 </div>

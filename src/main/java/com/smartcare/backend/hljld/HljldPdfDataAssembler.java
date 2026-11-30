@@ -95,6 +95,8 @@ public class HljldPdfDataAssembler {
         // 从 bedside 表查询 param_病人状态 = "转出"
         if (source.getBedside() != null && !source.getBedside().isEmpty()) {
             for (Document bedsideRecord : source.getBedside()) {
+                // 排除已删除记录（valid=false），否则误删的转出记录仍会触发出科总结
+                if (!HljldUtils.isValidBusinessRecord(bedsideRecord)) continue;
                 String code = str(bedsideRecord, "code");
                 String strVal = str(bedsideRecord, "strVal");
                 if ("param_病人状态".equals(code) && "转出".equals(strVal)) {

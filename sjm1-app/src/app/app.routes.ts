@@ -25,6 +25,7 @@ import { IcuFormViewerComponent } from './icu-form-viewer.component';
 import { SggrfkcsFormComponent } from './sggrfkcs-form.component';
 import { BedsideRiskCardComponent } from './bedside-risk-card.component';
 import { HlmbFormComponent } from './hlmb-form.component';
+import { AssessmentPendingComponent } from './assessment-pending.component';
 
 export const routes: Routes = [
   { path: 'getIcuForm', component: IcuFormViewerComponent },
@@ -54,5 +55,6 @@ export const routes: Routes = [
   { path: 'bedsideRiskCardForm', component: BedsideRiskCardComponent },
   { path: 'hlmbForm', component: HlmbFormComponent },
   { path: 'printCenter', component: PrintCenterComponent },
+  { path: 'assessmentPending', component: AssessmentPendingComponent },
   { path: '', redirectTo: 'getIcuForm', pathMatch: 'full' },
 ];

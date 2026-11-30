@@ -457,11 +457,12 @@ h1 {
   white-space: nowrap;
 }
 
-/* 末页审核护士签名：与页码同一基线、左对齐（页码居中不冲突）。
+/* 末页审核护士签名：与页码同一基线、右下角（页码居中不冲突）。
+   right:10mm = sheet 左右 padding，右缘与表格右缘对齐；
    绝对定位不占文档流 → 不影响 table.offsetTop 测量与行高纯数值公式。 */
 .review-sign {
   position: absolute;
-  left: 0;
+  right: 10mm;
   bottom: 30px;
   margin: 0;
   color: #000;
@@ -469,6 +470,7 @@ h1 {
   font-size: 12pt;
   font-weight: 400;
   line-height: 1;
+  text-align: right;
   white-space: nowrap;
 }
 
@@ -837,17 +839,18 @@ h1 {
   line-height: var(--record-line-height) !important;
 }
 
+/* .time-date/.time-clock 不参与 font-size:inherit——见下方最终覆盖：
+   61px 时间列装不下 11px 的完整日期，会 overflow:hidden 裁掉末位。
+   注意 :where(span) 会命中 time-date（它也是 span），必须排除 */
 .crrt-table :where(
   th,
   td,
-  span,
+  span:not(.time-date):not(.time-clock),
   div,
   .group-cell,
   .metric-cell,
   .value-cell,
   .time-header,
-  .time-date,
-  .time-clock,
   .signature-cell
 ) {
   color: #000;
@@ -860,8 +863,6 @@ h1 {
 .crrt-table .group-cell,
 .crrt-table .metric-cell,
 .crrt-table .value-cell,
-.crrt-table .time-date,
-.crrt-table .time-clock,
 .crrt-table .signature-cell {
   font-size: inherit !important;
 }
@@ -895,7 +896,8 @@ h1 {
   min-width: 0;
   overflow: hidden;
   font-family: inherit !important;
-  font-size: inherit !important;
+  /* 基线给屏幕同款 10px（不再 inherit 11px）；打印 @media print 再覆盖 6.6pt */
+  font-size: 10px !important;
   line-height: 11px !important;
   text-align: center;
   white-space: nowrap;
@@ -938,7 +940,8 @@ h1 {
 
   .time-date,
   .time-clock {
-    font-size: inherit !important;
+    /* 不随正文 inherit：11px 时 "2026-11-23" 溢出 61px 时间列被裁掉末位 */
+    font-size: 10px !important;
     line-height: 11px !important;
   }
 }
@@ -954,8 +957,6 @@ h1 {
   .crrt-table .group-cell,
   .crrt-table .metric-cell,
   .crrt-table .value-cell,
-  .crrt-table .time-date,
-  .crrt-table .time-clock,
   .crrt-table .signature-cell {
     font-family: var(--record-font-family) !important;
     font-size: inherit !important;
@@ -981,7 +982,8 @@ h1 {
 
   .time-date,
   .time-clock {
-    font-size: inherit !important;
+    /* 与 @media screen 的 10px 同源小号，防止日期末位被裁 */
+    font-size: 6.6pt !important;
     line-height: 1.1 !important;
   }
 

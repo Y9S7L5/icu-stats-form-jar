@@ -4,7 +4,7 @@ import { of, Subject } from 'rxjs';
 import { map, switchMap, takeUntil } from 'rxjs/operators';
 import { HostPatientService } from './services/host-patient.service';
 import { IcuFormViewerContextService } from './icu-form-viewer-context.service';
-import { databaseTimeValue, formatShanghaiDate, formatShanghaiHourMinute } from './form-date.util';
+import { databaseTimeValue, formatShanghaiDate, formatShanghaiHourMinute, formatShanghaiMonthDay } from './form-date.util';
 import { normalizePrintPages, shouldPrintPage } from './form-print-pages.util';
 import { firstDiagnosisSegment, resolveBlankDiagnosis, resolveDiagnosisDisplay } from './diagnosis-history.util';
 import { DiagnosisHistoryService } from './diagnosis-history.service';
@@ -185,7 +185,6 @@ export class CrrtRecordComponent implements OnInit, OnDestroy, AfterViewChecked 
       if (next !== prev) {
         this.values.clear(); this.yishiRecords = []; this.accountNameMap.clear(); this.sessions = []; this.selectedSession = null; this.selectedSessionId = null; this.visibleGroupsForSession = []; this.selectedPrintPages = [];
         this.auditorName = ''; this.auditorId = ''; this.auditorQuery = ''; this.auditorOpen = false;
-        this.loadAuditor();
         this.load();
       }
     });
@@ -308,6 +307,7 @@ export class CrrtRecordComponent implements OnInit, OnDestroy, AfterViewChecked 
     this.assignSessionTimeInstants(this.sessions, timeInstants);
     this.applyDefaultSession();
     this.rebuildSelectedSession();
+    this.loadAuditor();
 
     this.selectedPrintPages = [];
 
@@ -474,6 +474,8 @@ export class CrrtRecordComponent implements OnInit, OnDestroy, AfterViewChecked 
   onSessionChange(sessionId: number | null): void {
     this.selectedSession = sessionId != null ? this.sessions.find(s => s.index === sessionId) ?? null : null;
     this.rebuildSelectedSession();
+    this.auditorName = ''; this.auditorId = ''; this.auditorQuery = ''; this.auditorOpen = false;
+    this.loadAuditor();
   }
 
   get pages(): RenderPage[] {
@@ -506,7 +508,9 @@ export class CrrtRecordComponent implements OnInit, OnDestroy, AfterViewChecked 
     return session.status === 'ongoing' ? '治疗中' : '已结束';
   }
 
-  displayDate(instant: number | undefined): string { return instant !== undefined ? formatShanghaiDate(instant) : ''; }
+  /** 表头日期用 MM-DD（与 ECMO/IABP 一致）：61px 列装不下 YYYY-MM-DD，末位会被裁；
+      完整日期已在场次摘要「开始：」展示 */
+  displayDate(instant: number | undefined): string { return instant !== undefined ? formatShanghaiMonthDay(instant) : ''; }
   displayClock(instant: number | undefined): string { return instant !== undefined ? formatShanghaiHourMinute(instant) : ''; }
   instantAt(page: RenderPage, idx: number): number | undefined { return page.timeInstants[idx]; }
 
@@ -550,19 +554,25 @@ export class CrrtRecordComponent implements OnInit, OnDestroy, AfterViewChecked 
   }
   selectAuditor(a: { accountId: string; accountName: string }): void { this.auditorName = a.accountName; this.auditorId = a.accountId; this.auditorQuery = a.accountName; this.auditorOpen = false; this.saveAuditor(); }
   clearAuditor(): void { this.auditorName = ''; this.auditorId = ''; this.auditorQuery = ''; this.auditorOpen = false; this.saveAuditor(); }
+  /** 审核签名按场次独立存储：formCode = crrtForm:session:N（每场次各自的选择） */
+  private get auditorFormCode(): string {
+    return this.selectedSession ? `${FORM_CODE}:session:${this.selectedSession.index}` : FORM_CODE;
+  }
   private saveAuditor(): void {
     if (!this.pid) return;
+    const formCode = this.auditorFormCode;
     this.http.post(API_EXTRA_SAVE, {
-      pid: this.pid, formCode: FORM_CODE,
+      pid: this.pid, formCode,
       auditorId: this.auditorId, auditorName: this.auditorName,
     }).pipe(takeUntil(this.destroy$)).subscribe({
       next: () => {},
-      error: (e) => console.error('[crrtRecord] saveAuditor failed', { formCode: FORM_CODE, pid: this.pid, auditorId: this.auditorId, error: e }),
+      error: (e) => console.error('[crrtRecord] saveAuditor failed', { formCode, pid: this.pid, auditorId: this.auditorId, error: e }),
     });
   }
   private loadAuditor(): void {
     if (!this.pid) return;
-    this.http.get<any>(API_EXTRA_LATEST, { params: { pid: this.pid, formCode: FORM_CODE } }).pipe(takeUntil(this.destroy$)).subscribe({
+    const formCode = this.auditorFormCode;
+    this.http.get<any>(API_EXTRA_LATEST, { params: { pid: this.pid, formCode } }).pipe(takeUntil(this.destroy$)).subscribe({
       next: (d) => {
         if (d) { this.auditorName = d.auditorName || ''; this.auditorId = d.auditorId || ''; }
         this.auditorQuery = this.auditorName;

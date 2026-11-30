@@ -1,0 +1,47 @@
+<div class="ap-shell">
+  <div class="ap-head">
+    <h2>重症医学科文书待测表单</h2>
+    <span class="ap-generated" *ngIf="generatedAt">更新于 {{ formatTime(generatedAt) }}</span>
+  </div>
+
+  <div class="ap-error" *ngIf="error">{{ error }}</div>
+  <div class="ap-loading" *ngIf="loading && !error">加载中…</div>
+
+  <div class="table-wrap" *ngIf="!loading">
+    <table class="ap-table">
+      <thead>
+        <tr>
+          <th class="col-sticky col-bed">床号</th>
+          <th class="col-sticky col-name">姓名</th>
+          <th
+            *ngFor="let f of forms"
+            class="col-form"
+            [title]="f.ruleText"
+          >{{ f.title }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr *ngFor="let p of patients">
+          <td class="col-sticky col-bed">{{ p.bed }}</td>
+          <td class="col-sticky col-name">{{ p.name }}</td>
+          <td
+            *ngFor="let f of forms"
+            class="cell"
+            [ngClass]="'is-' + (cellOf(p.id, f.key)?.status || 'unknown')"
+          >
+            <div class="cell-status">{{ statusLabel(cellOf(p.id, f.key)) }}</div>
+            <div class="cell-reason" *ngIf="cellOf(p.id, f.key)?.reason">
+              {{ cellOf(p.id, f.key)?.reason }}
+            </div>
+            <div class="cell-time" *ngIf="cellOf(p.id, f.key)?.lastTime">
+              {{ formatTime(cellOf(p.id, f.key)?.lastTime) }}
+            </div>
+          </td>
+        </tr>
+        <tr *ngIf="patients.length === 0">
+          <td class="ap-empty" [attr.colspan]="forms.length + 2">当前无在科患者</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
