@@ -167,7 +167,7 @@ interface RenderPage { index: number; cols: EvalColumn[]; diagnosis?: string; }
           <span class="info-item diagnosis-item"><b>诊断：</b>{{page.diagnosis || diagnosisDisplay}}</span>
         </div>
 
-        <table class="record-table" [style.width.px]="toleranceTableWidth">
+        <table class="record-table">
           <colgroup>
             <col class="score-col">
             <col class="item-col">
@@ -272,9 +272,11 @@ interface RenderPage { index: number; cols: EvalColumn[]; diagnosis?: string; }
     .item-col { width:78px; }
     .desc-col, .desc-cell { width:300px; text-align:left; padding-left:6px; }
     .sum-label, .measure-label { text-align:left; padding-left:6px; font-weight:700; }
-    .data-col { width:88px; min-width:88px; max-width:88px; }
+    /* 数据列吃掉剩余宽度让表格=内容区全宽（width:100%）：
+       左右同为 10mm 边距，审核签名右缘即表格右缘。436=分值58+项目78+描述300，6=colsPerPage */
+    .data-col { width:calc((100% - 436px) / 6); }
     .record-table th.data-col,
-    .record-table td.data-col { width:88px; min-width:88px; max-width:88px; padding-left:2px; padding-right:2px; white-space:nowrap; word-break:normal; }
+    .record-table td.data-col { padding-left:2px; padding-right:2px; white-space:nowrap; word-break:normal; }
 
     /* 表格内的备注行 */
     .dt-date,.dt-time{display:block;white-space:nowrap;line-height:1.2;}
@@ -285,7 +287,7 @@ interface RenderPage { index: number; cols: EvalColumn[]; diagnosis?: string; }
 
     .sheet-pageno { position:absolute; right:0; bottom:35px; left:0; width:auto; margin:0; padding:0; box-sizing:border-box; text-align:center; font-family:'SimSun', '宋体', serif; font-size:12pt; font-weight:400; line-height:1; color:#000; white-space:nowrap; pointer-events:none; z-index:20; }
     /* 末页审核护士签名：与页码同基线右对齐（页码居中不冲突）。
-       right:10mm = sheet 左右 padding，右缘与内容右缘对齐（与打印弹窗一致）；绝对定位不占文档流 */
+       表格撑满内容区后 right:10mm 即表格右缘；绝对定位不占文档流 */
     .review-sign { position:absolute; right:10mm; bottom:35px; margin:0; color:#000; font-family:'SimSun', '宋体', serif; font-size:12pt; font-weight:400; line-height:1; text-align:right; white-space:nowrap; z-index:20; }
     @media screen { .sheet { zoom:var(--sheet-scale,1); } }
     @media print { .no-print { display:none !important; } .sheet-hidden { display:none !important; } }
@@ -327,9 +329,6 @@ export class ToleranceScoreComponent implements OnInit, AfterViewInit, OnDestroy
   );
 
   readonly colsPerPage = 6;
-  readonly toleranceFixedWidth = 58 + 78 + 300;
-  readonly toleranceDataColWidth = 88;
-  get toleranceTableWidth(): number { return this.toleranceFixedWidth + this.colsPerPage * this.toleranceDataColWidth; }
   private pid = '';
   private destroy$ = new Subject<void>();
   private ro?: ResizeObserver;
@@ -636,8 +635,8 @@ private paginate(): void {
       .record-table td.score-col,.record-table td.item-col,.record-table td.desc-cell,.record-table td.sum-label,.record-table td.measure-label{font-weight:700;color:#000;}
       .score-col{width:58px;} .item-col{width:78px;} .desc-col,.desc-cell{width:300px;text-align:left;padding-left:6px;}
       .sum-label,.measure-label{text-align:left;padding-left:6px;font-weight:700;}
-      .data-col{width:88px;min-width:88px;max-width:88px;}
-      .record-table th.data-col,.record-table td.data-col{width:88px;min-width:88px;max-width:88px;padding-left:2px;padding-right:2px;white-space:nowrap;word-break:normal;}
+      .data-col{width:calc((100% - 436px) / 6);}
+      .record-table th.data-col,.record-table td.data-col{padding-left:2px;padding-right:2px;white-space:nowrap;word-break:normal;}
       .dt-date,.dt-time{display:block;white-space:nowrap;text-align:center;line-height:1.2;}
       .record-table td.footnote-cell{text-align:left;vertical-align:top;padding:6px 8px;font-size:8pt;line-height:1.3;margin-bottom:10mm;font-weight:400;color:#000;word-break:break-all;}
       .footnote-cell .fn{padding-left:3em;text-indent:-3em;}
