@@ -242,19 +242,21 @@ interface RenderPage { index: number; cols: EvalColumn[]; diagnosis?: string; }
     .loading { padding:16px; font-family:'SimSun', '宋体', serif; }
     .sheet-hidden { display:none; }
 
-    /* A4 横向，与亚低温一致 */
-    .sheet { box-sizing:border-box; width:297mm; min-height:210mm; margin:16px auto; padding:10mm 12mm; background:#fff; box-shadow:0 2px 8px rgba(0,0,0,0.15); position:relative; color:#000; }
+    /* A4 横向，与亚低温一致。
+       版式与打印弹窗（onPrint css 串）保持一致：字号/边距/行高取打印值；
+       弹窗是 quirks 模式（height 含 padding），屏幕标准模式用 box-sizing:border-box 等价 */
+    .sheet { box-sizing:border-box; width:297mm; min-height:210mm; margin:16px auto; padding:4mm 10mm 12mm; background:#fff; box-shadow:0 2px 8px rgba(0,0,0,0.15); position:relative; color:#000; }
     .sheet-head { text-align:center; padding-bottom:6px; }
-    .title-line { font-family:'SimHei', '黑体', sans-serif; font-weight:700; font-size:24pt; line-height:1.35; }
+    .title-line { font-family:'SimHei', '黑体', sans-serif; font-weight:700; font-size:22pt; line-height:1.35; }
 
-    .patient-info-row { display:flex; align-items:center; width:100%; gap:18px; font-family:'SimSun', '宋体', serif; font-size:13pt; font-weight:400; white-space:nowrap; margin:2px 0; color:#000; }
+    .patient-info-row { display:flex; align-items:center; width:100%; gap:18px; font-family:'SimSun', '宋体', serif; font-size:12pt; font-weight:400; white-space:nowrap; margin:2px 0; color:#000; }
     .info-item { flex:0 0 auto; white-space:nowrap; }
     .info-item b { font-weight:700; }
     .info-item b, .info-item strong { font-family:inherit; font-size:inherit; font-style:inherit; line-height:inherit; color:inherit; font-weight:700; }
     .diagnosis-item { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
 
     .record-table { width:100%; border-collapse:collapse; font-family:'SimSun', '宋体', serif; font-size:9pt; table-layout:fixed; }
-    .record-table th,.record-table td { border:1px solid #000; text-align:center; padding:4px 3px; word-break:break-all; height:30px; }
+    .record-table th,.record-table td { box-sizing:border-box; border:1px solid #000; text-align:center; padding:4px 3px; word-break:break-all; height:30px; }
     .record-table th { background:transparent; font-weight:700; }
     .record-table th,
     .record-table td { color:#000; }
@@ -275,16 +277,16 @@ interface RenderPage { index: number; cols: EvalColumn[]; diagnosis?: string; }
     .record-table td.data-col { width:88px; min-width:88px; max-width:88px; padding-left:2px; padding-right:2px; white-space:nowrap; word-break:normal; }
 
     /* 表格内的备注行 */
-    .dt-date,.dt-time{display:block;white-space:nowrap;line-height:1.25;}
+    .dt-date,.dt-time{display:block;white-space:nowrap;line-height:1.2;}
 
     /* 表格内的备注行 */
-    .record-table td.footnote-cell{text-align:left;vertical-align:top;padding:6px 8px;font-family:'SimSun', '宋体', serif;font-size:9.5pt;line-height:1.3;font-weight:400;color:#000;word-break:break-all;margin-bottom:10mm;}
+    .record-table td.footnote-cell{text-align:left;vertical-align:top;padding:6px 8px;font-family:'SimSun', '宋体', serif;font-size:8pt;line-height:1.3;font-weight:400;color:#000;word-break:break-all;margin-bottom:10mm;}
     .footnote-cell .fn{padding-left:3em;text-indent:-3em;}
 
     .sheet-pageno { position:absolute; right:0; bottom:35px; left:0; width:auto; margin:0; padding:0; box-sizing:border-box; text-align:center; font-family:'SimSun', '宋体', serif; font-size:12pt; font-weight:400; line-height:1; color:#000; white-space:nowrap; pointer-events:none; z-index:20; }
     /* 末页审核护士签名：与页码同基线右对齐（页码居中不冲突）。
-       right:12mm = sheet 左右 padding，右缘与内容右缘对齐；绝对定位不占文档流 */
-    .review-sign { position:absolute; right:12mm; bottom:35px; margin:0; color:#000; font-family:'SimSun', '宋体', serif; font-size:12pt; font-weight:400; line-height:1; text-align:right; white-space:nowrap; z-index:20; }
+       right:10mm = sheet 左右 padding，右缘与内容右缘对齐（与打印弹窗一致）；绝对定位不占文档流 */
+    .review-sign { position:absolute; right:10mm; bottom:35px; margin:0; color:#000; font-family:'SimSun', '宋体', serif; font-size:12pt; font-weight:400; line-height:1; text-align:right; white-space:nowrap; z-index:20; }
     @media screen { .sheet { zoom:var(--sheet-scale,1); } }
     @media print { .no-print { display:none !important; } .sheet-hidden { display:none !important; } }
   `],
