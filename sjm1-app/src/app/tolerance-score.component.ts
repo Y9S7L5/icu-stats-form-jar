@@ -27,6 +27,12 @@ import { IcuFormViewerContextService } from './icu-form-viewer-context.service';
 import { firstDiagnosisSegment, resolvePageDiagnosis } from './diagnosis-history.util';
 import { DiagnosisHistoryService } from './diagnosis-history.service';
 
+/** 审核护士签名持久化（复用 fall-danger-extra，按 pid+formCode 区分表单） */
+const FORM_CODE = 'toleranceForm';
+const API_EXTRA_LATEST = '/api/v1/icu/fall-danger-extra/latest';
+const API_EXTRA_SAVE = '/api/v1/icu/fall-danger-extra/save';
+const API_ACCOUNT_ALL = '/api/v1/icu/accounts';
+
 /* ============================= 配置区（新增评估表时改这里） ============================= */
 
 const SCORE_TYPE = 'toleranceScoreV2';
@@ -122,6 +128,19 @@ interface RenderPage { index: number; cols: EvalColumn[]; diagnosis?: string; }
   template: `
     <div class="toolbar no-print" *ngIf="!isViewerMode">
       <div class="toolbar-right">
+        <span class="auditor-field">
+          <span class="auditor-label">审核护士签名：</span>
+          <span class="auditor-combo">
+            <input class="auditor-input" type="text" [(ngModel)]="auditorQuery"
+                   [placeholder]="auditorName || '搜索并选择'"
+                   (focus)="onAuditorFocus()" (blur)="onAuditorBlur()" />
+            <ul class="auditor-menu" *ngIf="auditorOpen">
+              <li class="auditor-opt empty-opt" (mousedown)="onClearAuditorMouseDown($event)">（空）</li>
+              <li class="auditor-opt" *ngFor="let a of filteredAccounts" (mousedown)="onAuditorOptionMouseDown($event, a)">{{ a.accountName }}</li>
+              <li class="auditor-opt no-opt" *ngIf="filteredAccounts.length === 0">无匹配账号</li>
+            </ul>
+          </span>
+        </span>
         <app-print-page-multi-select
           [totalPages]="pages.length"
           [(selectedPages)]="selectedPrintPages"
@@ -199,6 +218,7 @@ interface RenderPage { index: number; cols: EvalColumn[]; diagnosis?: string; }
           </tbody>
         </table>
 
+        <div class="review-sign" *ngIf="page.index === pages.length">审核护士签名：{{ auditorName || '__________' }}</div>
         <div class="sheet-pageno">第 {{page.index}} 页</div>
       </div>
   `,
@@ -208,6 +228,17 @@ interface RenderPage { index: number; cols: EvalColumn[]; diagnosis?: string; }
     .toolbar-right { display:flex; align-items:center; gap:12px; }
     .page-select select { padding:4px 8px; }
     .btn { padding:5px 16px; border:1px solid #1890ff; background:#1890ff; color:#fff; border-radius:4px; cursor:pointer; }
+
+    /* 审核护士签名下拉（工具栏，参考 braden-form） */
+    .auditor-field { display:flex; align-items:center; }
+    .auditor-label { font-family:'SimSun','宋体',serif; font-size:14px; white-space:nowrap; }
+    .auditor-combo { position:relative; display:inline-block; }
+    .auditor-input { box-sizing:border-box; width:150px; padding:4px 8px; border:1px solid #ccc; border-radius:4px; font-size:14px; }
+    .auditor-menu { position:absolute; top:100%; left:0; right:0; z-index:100; margin:2px 0 0; padding:4px 0; max-height:240px; overflow-y:auto; list-style:none; background:#fff; border:1px solid #d9d9d9; border-radius:4px; box-shadow:0 2px 8px rgba(0,0,0,0.15); }
+    .auditor-opt { padding:5px 10px; font-size:14px; white-space:nowrap; cursor:pointer; }
+    .auditor-opt:hover { background:#f0f7ff; }
+    .auditor-opt.empty-opt, .auditor-opt.no-opt { color:#999; }
+    .auditor-opt.no-opt { cursor:default; }
     .loading { padding:16px; font-family:'SimSun', '宋体', serif; }
     .sheet-hidden { display:none; }
 
@@ -251,6 +282,9 @@ interface RenderPage { index: number; cols: EvalColumn[]; diagnosis?: string; }
     .footnote-cell .fn{padding-left:3em;text-indent:-3em;}
 
     .sheet-pageno { position:absolute; right:0; bottom:35px; left:0; width:auto; margin:0; padding:0; box-sizing:border-box; text-align:center; font-family:'SimSun', '宋体', serif; font-size:12pt; font-weight:400; line-height:1; color:#000; white-space:nowrap; pointer-events:none; z-index:20; }
+    /* 末页审核护士签名：与页码同基线右对齐（页码居中不冲突）。
+       right:12mm = sheet 左右 padding，右缘与内容右缘对齐；绝对定位不占文档流 */
+    .review-sign { position:absolute; right:12mm; bottom:35px; margin:0; color:#000; font-family:'SimSun', '宋体', serif; font-size:12pt; font-weight:400; line-height:1; text-align:right; white-space:nowrap; z-index:20; }
     @media screen { .sheet { zoom:var(--sheet-scale,1); } }
     @media print { .no-print { display:none !important; } .sheet-hidden { display:none !important; } }
   `],
@@ -272,6 +306,12 @@ export class ToleranceScoreComponent implements OnInit, AfterViewInit, OnDestroy
   pages: RenderPage[] = [];
   selectedPrintPages: number[] = [];
   isViewerMode = false;
+
+  // 审核者签名
+  auditorName = ''; auditorId = ''; auditorQuery = ''; auditorOpen = false;
+  accountList: { accountId: string; accountName: string }[] = [];
+  private blurTimer: any = null;
+  private readonly AUDITOR_BLOCK = ['工程师', '美康', '他科带入', '外院带入', '其他账号'];
 
   readonly matrix: MatrixRow[] = SCORE_GROUPS.flatMap(g =>
     SYMPTOMS.map((s, i) => ({
@@ -310,6 +350,7 @@ export class ToleranceScoreComponent implements OnInit, AfterViewInit, OnDestroy
       this.cdr.markForCheck();
     });
     this.loadHospitalName();
+    this.loadAccountList();
     this.hostPatient.patient$.pipe(
       filter(p => !!p),
       map(p => ({ p, pid: String(p.id || '').trim() })),
@@ -323,6 +364,7 @@ export class ToleranceScoreComponent implements OnInit, AfterViewInit, OnDestroy
         this.pid = pid;
         this.age = this.calcAge(p.birthday);
         this.diagnosisDisplay = this.formatDiagnosis(p.clinicalDiagnosis);
+        this.loadAuditor();
       }),
       switchMap(({ pid }) => this.loadFromServer(pid)),
       takeUntil(this.destroy$),
@@ -349,6 +391,7 @@ export class ToleranceScoreComponent implements OnInit, AfterViewInit, OnDestroy
     this.selectedPrintPages = [];
     this.age = null;
     this.diagnosisDisplay = '';
+    this.auditorName = ''; this.auditorId = ''; this.auditorQuery = ''; this.auditorOpen = false;
     this.cdr.detectChanges();
   }
 
@@ -468,6 +511,77 @@ private paginate(): void {
     });
   }
 
+  /* ===== 审核者下拉（可检索 + 屏蔽 + 登录者置顶），参考 braden-form ===== */
+  private get baseAccounts() { return this.accountList.filter(a => a.accountName && !this.AUDITOR_BLOCK.includes(a.accountName.trim())); }
+  get orderedAccounts(): { accountId: string; accountName: string }[] {
+    const login = this.hostPatient.getAccount(); const loginName = (login?.trueName || '').trim();
+    const list = [...this.baseAccounts];
+    if (loginName && !this.AUDITOR_BLOCK.includes(loginName)) {
+      const idx = list.findIndex(a => a.accountName === loginName);
+      const opt = idx >= 0 ? list.splice(idx, 1)[0] : { accountId: login.username || login.accountId || login.id || '', accountName: loginName };
+      return [opt, ...list];
+    }
+    return list;
+  }
+  get filteredAccounts() {
+    const q = (this.auditorQuery || '').trim().toLowerCase();
+    const base = this.orderedAccounts;
+    return q ? base.filter(a => a.accountName.toLowerCase().includes(q)) : base;
+  }
+  onAuditorFocus(): void { if (this.blurTimer) { clearTimeout(this.blurTimer); this.blurTimer = null; } this.auditorOpen = true; this.auditorQuery = ''; }
+  onAuditorBlur(): void { this.blurTimer = setTimeout(() => { this.auditorOpen = false; this.auditorQuery = this.auditorName; this.cdr.detectChanges(); }, 150); }
+  onAuditorOptionMouseDown(event: MouseEvent, account: { accountId: string; accountName: string }): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.selectAuditor(account);
+  }
+  onClearAuditorMouseDown(event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.clearAuditor();
+  }
+  selectAuditor(a: { accountId: string; accountName: string }): void { this.auditorName = a.accountName; this.auditorId = a.accountId; this.auditorQuery = a.accountName; this.auditorOpen = false; this.saveAuditor(); }
+  clearAuditor(): void { this.auditorName = ''; this.auditorId = ''; this.auditorQuery = ''; this.auditorOpen = false; this.saveAuditor(); }
+  private saveAuditor(): void {
+    if (!this.pid) return;
+    this.http.post(API_EXTRA_SAVE, {
+      pid: this.pid, formCode: FORM_CODE,
+      auditorId: this.auditorId, auditorName: this.auditorName,
+    }).pipe(takeUntil(this.destroy$)).subscribe({
+      next: () => {},
+      error: (e) => console.error('[toleranceScore] saveAuditor failed', { formCode: FORM_CODE, pid: this.pid, auditorId: this.auditorId, error: e }),
+    });
+  }
+  private loadAuditor(): void {
+    if (!this.pid) return;
+    this.http.get<any>(API_EXTRA_LATEST, { params: { pid: this.pid, formCode: FORM_CODE } }).pipe(takeUntil(this.destroy$)).subscribe({
+      next: (d) => {
+        if (d) { this.auditorName = d.auditorName || ''; this.auditorId = d.auditorId || ''; }
+        this.auditorQuery = this.auditorName;
+        this.cdr.detectChanges();
+      },
+      error: () => this.cdr.detectChanges(),
+    });
+  }
+  private loadAccountList(): void {
+    this.http.get<any[]>(API_ACCOUNT_ALL).pipe(takeUntil(this.destroy$)).subscribe({
+      next: (list) => {
+        const seen = new Set<string>();
+        this.accountList = (Array.isArray(list) ? list : [])
+          .map(a => ({ accountId: a?.accountId || a?.username || a?.id || a?._id || '', accountName: a?.accountName || a?.trueName || a?.name || '' }))
+          .filter(a => a.accountName)
+          .filter(a => {
+            const key = (a.accountId || '') + '|' + a.accountName;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+        this.cdr.detectChanges();
+      },
+      error: (e) => console.error('[toleranceScore] loadAccountList failed', e),
+    });
+  }
+
   genderText(g?: string): string { if (g === 'Male' || g === 'M' || g === '男') return '男'; if (g === 'Female' || g === 'F' || g === '女') return '女'; return g || ''; }
   private calcAge(birthday?: string): number | null { if (!birthday) return null; const b = new Date(birthday); if (isNaN(b.getTime())) return null; const now = new Date(); let age = now.getFullYear() - b.getFullYear(); if (now.getMonth() < b.getMonth() || (now.getMonth() === b.getMonth() && now.getDate() < b.getDate())) age--; return age >= 0 ? age : null; }
 
@@ -526,6 +640,7 @@ private paginate(): void {
       .record-table td.footnote-cell{text-align:left;vertical-align:top;padding:6px 8px;font-size:8pt;line-height:1.3;margin-bottom:10mm;font-weight:400;color:#000;word-break:break-all;}
       .footnote-cell .fn{padding-left:3em;text-indent:-3em;}
       .sheet-pageno{position:absolute;right:0;bottom:35px;left:0;width:auto;margin:0;padding:0;box-sizing:border-box;text-align:center;font-family:'SimSun','宋体',serif;font-size:12pt;font-weight:400;line-height:1;color:#000;white-space:nowrap;pointer-events:none;z-index:20;}
+      .review-sign{position:absolute;right:10mm;bottom:35px;margin:0;color:#000;font-family:'SimSun','宋体',serif;font-size:12pt;font-weight:400;line-height:1;text-align:right;white-space:nowrap;}
     `;
     const win = window.open('', '_blank', 'width=1400,height=900');
     if (!win) { alert('打印窗口被拦截，请允许弹出窗口'); return; }
