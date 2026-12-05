@@ -4,10 +4,10 @@
  * 通过握手机制（HostPatientService）获取当前患者，按 2 列表格动态渲染护理级别及风险防范（固定 6 行 + 自定义行）：
  *  - R1          标题行（合并两列）：护理级别及风险防范
  *  - 卡片下方右侧 日期：yyyy-MM-dd（进入模块时取当天；打印时标签换"打印日期："）
- *  - R2C1 特级护理（固定红底白字）      R2C2 防跌倒   bedside param_score_patientFallDangerFactorV2 最新一条 strVal
- *  - R3C1 过敏史 dFormData gms1/gms4   R3C2 防压疮   bedside param_yaChuang_score 最新一条 strVal
+ *  - R2C1 特级护理（固定红底白字）      R2C2 防跌倒   score patientFallDangerLJRMYY 最新一条 conclusion
+ *  - R3C1 过敏史 dFormData gms1/gms4   R3C2 防压疮   score bradenScore 最新一条 conclusion
  *  - R4C1 饮食   bedside param_biSiLiquid 最新一条   R4C2 防误吸 bedside param_score_mechanicalAspirationRisk 最新一条
- *  - R5C1 VTE    clinicalDiagnosis 含"深静脉血栓"    R5C2 防意外拔管 bedside param_score_unPlannedCGZYY 最新一条
+ *  - R5C1 VTE    clinicalDiagnosis 含"深静脉血栓"    R5C2 防意外拔管 score unPlannedCGZYYScore 最新一条 conclusion
  *  - R6C1 接触隔离 DataCenter VI_ICU_ZYYZ 医嘱        R6C2 空白
  *  - 姓名/床号行  标题行下固定 1 行 × 2 列（姓名 | 床号，来自握手患者信息）
  *  - 自定义行     工具栏"新增行"在末尾追加，点击行可编辑文字/颜色并可删除，存库 bedsideRiskCardRow
@@ -28,12 +28,17 @@ interface BedsideParamDef {
   code: string;
 }
 
+/** bedside 集合参数（饮食/防误吸仍取 bedside 最新 strVal） */
 const BEDSIDE_PARAMS: BedsideParamDef[] = [
-  { key: 'fall', code: 'param_score_patientFallDangerFactorV2' },
-  { key: 'pressure', code: 'param_yaChuang_score' },
   { key: 'diet', code: 'param_biSiLiquid' },
   { key: 'aspiration', code: 'param_score_mechanicalAspirationRisk' },
-  { key: 'extubation', code: 'param_score_unPlannedCGZYY' },
+];
+
+/** score 集合量表定义（防跌倒/防压疮/防意外拔管取最新一条 conclusion 判色） */
+const SCORE_PARAMS: BedsideParamDef[] = [
+  { key: 'fall', code: 'patientFallDangerLJRMYY' },
+  { key: 'pressure', code: 'bradenScore' },
+  { key: 'extubation', code: 'unPlannedCGZYYScore' },
 ];
 
 /** 单元格配色等级 */
@@ -63,6 +68,14 @@ interface BedsideRecord {
   code?: string;
   time?: string;
   strVal?: string;
+  valid?: boolean | string | number;
+}
+
+/** score 集合记录（/api/v1/icu/score/listByPid 返回） */
+interface ScoreRecord {
+  scoreType?: string;
+  time?: string;
+  conclusion?: string;
   valid?: boolean | string | number;
 }
 
@@ -223,10 +236,9 @@ function parseTimeMs(str: string | undefined): number {
       font-family: 'SimHei', '黑体', sans-serif;
       /* 字号不写死：从表级 [style.font-size] 继承，行数增多时整体缩小保证不超 12cm×9cm */
       font-weight: 700; line-height: 1.3;
-      white-space: nowrap;
+      /* 长文本（如"饮食：禁食禁水、胃肠减压"）在本格内换行，禁止溢出到相邻格；短文本仍单行 */
+      white-space: normal; word-break: break-all;
     }
-    /* 自定义行文字允许换行（固定行仍单行） */
-    .risk-table td .label.wrap { white-space: normal; word-break: break-all; }
     /* 自定义行：点击进入编辑；editing 为编辑中行的高亮 */
     .risk-table tr.custom-row { cursor: pointer; }
     .risk-table tr.custom-row.editing td { box-shadow: inset 0 0 0 2px #2563eb; }
@@ -324,6 +336,7 @@ function parseTimeMs(str: string | undefined): number {
 })
 export class BedsideRiskCardComponent implements OnInit, OnDestroy {
   private readonly API_BEDSIDE = '/api/v1/icu/bedside/listByPid';
+  private readonly API_SCORE = '/api/v1/icu/score/listByPid';
   private readonly API_EXTRA = '/api/v1/icu/bedside-risk-card/extra-info';
   private readonly API_ROWS = '/api/v1/icu/bedside-risk-card/custom-rows';
   private readonly destroy$ = new Subject<void>();
@@ -543,6 +556,12 @@ export class BedsideRiskCardComponent implements OnInit, OnDestroy {
       map(res => this.extractList(res)),
       catchError(() => of([] as BedsideRecord[])),
     );
+    // 三个量表各拉一次（接口按单个 scoreType 查询），失败各自降级为空
+    const scores$ = forkJoin(SCORE_PARAMS.map(p => this.http.get<any>(this.API_SCORE, { params: { pid, scoreType: p.code } }).pipe(
+      retry(1),
+      map(res => this.extractList(res)),
+      catchError(() => of([] as ScoreRecord[])),
+    ))).pipe(map(lists => lists.flat() as ScoreRecord[]));
     const extra$ = this.http.get<ExtraInfo>(this.API_EXTRA, { params: mrn ? { pid, mrn } : { pid } }).pipe(
       retry(1),
       catchError(() => of({} as ExtraInfo)),
@@ -553,13 +572,13 @@ export class BedsideRiskCardComponent implements OnInit, OnDestroy {
       catchError(() => of([] as any[])),
     );
 
-    return forkJoin({ bedside: bedside$, extra: extra$, rows: rows$ }).pipe(
-      tap(({ bedside, extra, rows }) => {
+    return forkJoin({ bedside: bedside$, scores: scores$, extra: extra$, rows: rows$ }).pipe(
+      tap(({ bedside, scores, extra, rows }) => {
         // 过期响应保护：患者已切换则丢弃
         if (pid !== this.getPatientPid(this.hostPatient.getPatient())) return;
         this.customRows = (rows as any[]).map(r => this.toCustomRow(r)).filter(r => !!r.id);
         this.editing = null;
-        this.buildCells(patient, bedside as BedsideRecord[], extra);
+        this.buildCells(patient, bedside as BedsideRecord[], scores, extra);
       }),
       catchError(err => {
         console.error('[bedsideRiskCard] load failed', { pid, err });
@@ -575,15 +594,18 @@ export class BedsideRiskCardComponent implements OnInit, OnDestroy {
   }
 
   /** 组装 6×2 单元格 —— 判定逻辑集中在此，后续调整只改这里 */
-  private buildCells(patient: any, records: BedsideRecord[], extra: ExtraInfo): void {
-    // 各 code 最新一条有效记录的 strVal
+  private buildCells(patient: any, records: BedsideRecord[], scores: ScoreRecord[], extra: ExtraInfo): void {
+    // bedside 各 code 最新一条有效记录的 strVal（饮食/防误吸）
     const latest = this.latestValues(records);
     const level = (key: string): CellLevel => this.riskLevelOf(latest.get(key) ?? '');
+    // score 各量表最新一条有效记录的 conclusion（防跌倒/防压疮/防意外拔管）
+    const latestConclusions = this.latestConclusions(scores);
+    const scoreLevel = (key: string): CellLevel => this.riskLevelOf(latestConclusions.get(key) ?? '');
 
     const cells = this.defaultCells();
 
-    // R2C2 防跌倒
-    cells[1][1] = { text: '防跌倒', level: level('fall') };
+    // R2C2 防跌倒：score patientFallDangerLJRMYY 最新 conclusion
+    cells[1][1] = { text: '防跌倒', level: scoreLevel('fall') };
     // R3C1 过敏史：gms1 含"you"（有）→ 红底；gms4 有值时追加详情（如 过敏史：13）
     const allergy = extra?.allergy;
     const allergyDetail = String(allergy?.detail ?? '').trim();
@@ -592,8 +614,8 @@ export class BedsideRiskCardComponent implements OnInit, OnDestroy {
     } else {
       cells[2][0] = { text: '过敏史', level: 'gray' };
     }
-    // R3C2 防压疮
-    cells[2][1] = { text: '防压疮', level: level('pressure') };
+    // R3C2 防压疮：score bradenScore 最新 conclusion
+    cells[2][1] = { text: '防压疮', level: scoreLevel('pressure') };
     // R4C1 饮食：strVal 非空（满足）→ 饮食：<值> 绿底白字；否则灰底
     const dietVal = String(latest.get('diet') ?? '').trim();
     cells[3][0] = dietVal ? { text: `饮食：${dietVal}`, level: 'green' } : { text: '饮食', level: 'gray' };
@@ -602,8 +624,8 @@ export class BedsideRiskCardComponent implements OnInit, OnDestroy {
     // R5C1 VTE：临床诊断含"深静脉血栓" → 红底
     const diagnosis = String(patient?.clinicalDiagnosis ?? patient?.diagnosis ?? '');
     cells[4][0] = { text: 'VTE', level: diagnosis.includes('深静脉血栓') ? 'red' : 'gray' };
-    // R5C2 防意外拔管
-    cells[4][1] = { text: '防意外拔管', level: level('extubation') };
+    // R5C2 防意外拔管：score unPlannedCGZYYScore 最新 conclusion
+    cells[4][1] = { text: '防意外拔管', level: scoreLevel('extubation') };
     // R6C1 接触隔离：医嘱无停止时间/未到期（满足）→ 蓝底白字
     cells[5][0] = { text: '接触隔离', level: extra?.contactIsolation ? 'blue' : 'gray' };
     // R6C2 保持空白
@@ -617,18 +639,36 @@ export class BedsideRiskCardComponent implements OnInit, OnDestroy {
    * 记录里的 code（如 'param_biSiLiquid'）需经 code→key 映射，否则查找会落空。
    */
   private latestValues(records: BedsideRecord[]): Map<string, string> {
+    return this.latestOf(records, BEDSIDE_PARAMS, r => String(r.code ?? ''), r => String(r.strVal ?? ''));
+  }
+
+  /**
+   * 按 scoreType 取最新一条有效记录的 conclusion，返回 Map<key, conclusion>。
+   * 键是 SCORE_PARAMS 的短名 key（如 'fall'），供 buildCells 按 key 查找。
+   */
+  private latestConclusions(records: ScoreRecord[]): Map<string, string> {
+    return this.latestOf(records, SCORE_PARAMS, r => String(r.scoreType ?? ''), r => String(r.conclusion ?? ''));
+  }
+
+  /** 通用：按"记录标识→params key 映射"取 time 最新的一条有效记录，提取指定字段值（去空白） */
+  private latestOf<T extends { time?: string; valid?: boolean | string | number }>(
+    records: T[],
+    params: BedsideParamDef[],
+    idOf: (r: T) => string,
+    valOf: (r: T) => string,
+  ): Map<string, string> {
     const keyOf = new Map<string, string>();
-    for (const p of BEDSIDE_PARAMS) keyOf.set(p.code, p.key);
+    for (const p of params) keyOf.set(p.code, p.key);
     const latest = new Map<string, { time: number; val: string }>();
     for (const rec of records) {
       if (!rec) continue;
       if (rec.valid === false || String(rec.valid) === 'false') continue;
-      const key = keyOf.get(String(rec.code ?? ''));
+      const key = keyOf.get(idOf(rec));
       if (!key) continue;
       const time = parseTimeMs(rec.time);
       const prev = latest.get(key);
       if (!prev || time >= prev.time) {
-        latest.set(key, { time, val: String(rec.strVal ?? '').trim() });
+        latest.set(key, { time, val: valOf(rec).trim() });
       }
     }
     const result = new Map<string, string>();
@@ -638,15 +678,17 @@ export class BedsideRiskCardComponent implements OnInit, OnDestroy {
 
   /**
    * 风险等级映射（子串包含匹配）：高/极高风险、高险、高危、高度危险 → 红；
-   * 中风险、中险、中危、中度危险 → 黄；低风险、低险、低危、低度危险 → 绿；未评估/其他 → 灰。
-   * 库里实际存值示例："11(高度危险)"、"11(高危)"、"16(低危)"、"低风险"。
+   * 中风险、中险、中危、中度危险 → 黄；
+   * 低风险、低险、低危、低度危险、轻度危险、无风险 → 绿；未评估/其他 → 灰。
+   * bedside strVal 示例："11(高度危险)"、"16(低危)"；score conclusion 示例："低风险"、"中度危险"、"高度危险"、"无风险"。
    */
   private riskLevelOf(val: string): CellLevel {
     const v = val.trim();
     if (!v) return 'gray';
     if (v.includes('高风险') || v.includes('高险') || v.includes('高危') || v.includes('高度危险')) return 'red';
     if (v.includes('中风险') || v.includes('中险') || v.includes('中危') || v.includes('中度危险')) return 'yellow';
-    if (v.includes('低风险') || v.includes('低险') || v.includes('低危') || v.includes('低度危险')) return 'green';
+    if (v.includes('低风险') || v.includes('低险') || v.includes('低危') || v.includes('低度危险')
+        || v.includes('轻度危险') || v.includes('无风险')) return 'green';
     return 'gray';
   }
 
