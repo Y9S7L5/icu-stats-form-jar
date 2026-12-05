@@ -9,10 +9,6 @@ import { sm4EcbEncryptHex } from './sm4.util';
  * 输血系统（第三方）调阅页。
  * 本地输血记录单表单已屏蔽，改为 iframe 调阅输血系统：
  * sign = SM4-ECB(登录参数) 的 Hex，login_id 取当前登录账号 username，其余为固定默认值。
- *
- * URL 走本应用同源 /bis6/**（后端 Bis6ProxyController 转发到 https://10.35.2.8:18072，
- * 服务端跳过其自签证书校验），浏览器不再直连上游——避免 iframe 里证书不受信
- * 报"暂时无法连接"、只能另开标签点继续+刷新的问题。
  */
 @Component({
   standalone: false,
@@ -29,7 +25,7 @@ export class TransfusionSystemComponent implements OnInit, OnDestroy {
   private iframeReloadTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly destroy$ = new Subject<void>();
 
-  private readonly targetUrl = '/bis6/signin';
+  private readonly targetUrl = 'https://10.35.2.8:18072/bis6/signin';
   private readonly appKey = 'CDYXH72';
   private readonly signKeyHex = '2CC1158DF75C4AB4AADF83CE08195A23';
 
