@@ -34,6 +34,10 @@ export interface DepartmentPatient {
 
   departmentId?: string;
   mrn?: string;
+  /** 评分/床旁记录可能使用的患者关联键（score.pid 等） */
+  pid?: string;
+  hisPid?: string;
+  patientId?: string;
   name?: string;
   hisBed?: string;
   bedNo?: string;
@@ -77,6 +81,20 @@ export interface BloodSugarRecord {
   pid: string;
   time: string;
   result: string | number;
+  valid?: boolean;
+}
+
+/**
+ * score 集合风险评估记录（/api/v1/icu/score，与床头卡同源）。
+ * 交班报告用 scoreType + conclusion 判定高风险，time 落在班次内才计入。
+ */
+export interface ScoreRecord {
+  id?: string;
+  pid: string;
+  time: string;
+  scoreType?: string;
+  conclusion?: string;
+  total?: number | string;
   valid?: boolean;
 }
 
@@ -223,6 +241,8 @@ export interface DepartmentDailySnapshot {
   bedsideRecords: BedsideRecord[];
   bloodSugarRecords: BloodSugarRecord[];
   orders: OrderRecord[];
+  /** 风险评估 score 记录（压力性损伤/跌倒/意外拔管/自杀/失禁性皮炎） */
+  scoreRecords?: ScoreRecord[];
   tubeExecutions: TubeExecution[];
   nurseRecords: NurseRecord[];
   nurseAccounts: NurseAccount[];

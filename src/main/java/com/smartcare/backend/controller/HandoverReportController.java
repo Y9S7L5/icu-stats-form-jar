@@ -24,6 +24,16 @@ public class HandoverReportController {
     /** DataCenter 库中医嘱集合候选名称（VI_ICU_ZYYZ 同步） */
     private static final String[] ORDER_COLLECTIONS = {"order", "orders", "VI_ICU_ZYYZ", "vi_icu_zyyz"};
 
+    /**
+     * 交班风险指标对应的 score 集合 scoreType（与床头卡量表一致）：
+     * 压力性损伤=bradenScore，跌倒/坠床=patientFallDangerLJRMYY，意外拔管=unPlannedCGZYYScore，
+     * 自杀=commitSuicideScore，失禁性皮炎=incontinenceScore。
+     */
+    private static final String[] RISK_SCORE_TYPES = {
+        "bradenScore", "patientFallDangerLJRMYY", "unPlannedCGZYYScore",
+        "commitSuicideScore", "incontinenceScore"
+    };
+
     public HandoverReportController(MongoTemplate mongoTemplate, DatacenterMongo datacenterMongo) {
         this.mongoTemplate = mongoTemplate;
         this.datacenterMongo = datacenterMongo;
@@ -167,6 +177,29 @@ public class HandoverReportController {
         // 需覆盖开始时间（新增）或结束时间（解除）落在班次范围内的医嘱
         List<Document> orderDocs = loadOrders(dayStart, nightEnd);
 
+        // score 风险评估：床头卡同源 5 类量表。time 为字符串，班次时间过滤放前端；
+        // score.pid 可能是 id/_id/pid/hisPid/patientId 任一键，按科内患者全部别名召回。
+        Set<String> scorePidKeys = new LinkedHashSet<>();
+        for (Document patientDoc : patientDocs) {
+            for (Object rawKey : new Object[]{
+                    patientDoc.get("nurseRecordPid"), patientDoc.get("id"), patientDoc.get("_id"),
+                    patientDoc.get("pid"), patientDoc.get("patientId"), patientDoc.get("hisPid")}) {
+                String key = stringValue(rawKey);
+                if (!key.isEmpty()) {
+                    scorePidKeys.add(key);
+                }
+            }
+        }
+        List<Document> scoreDocs = Collections.emptyList();
+        if (!scorePidKeys.isEmpty()) {
+            Query scoreQuery = new Query(new Criteria().andOperator(
+                Criteria.where("pid").in(scorePidKeys),
+                Criteria.where("scoreType").in(RISK_SCORE_TYPES),
+                Criteria.where("valid").ne(false)));
+            scoreQuery.with(Sort.by(Sort.Direction.ASC, "time"));
+            scoreDocs = mongoTemplate.find(scoreQuery, Document.class, "score");
+        }
+
         // draft - 使用当天范围查询，避免Date精确匹配时区问题
         Query draftQuery = new Query();
         draftQuery.addCriteria(new Criteria().andOperator(
@@ -180,7 +213,7 @@ public class HandoverReportController {
             + ", patients=" + patientDocs.size() + ", bedside=" + bedsideDocs.size()
             + ", bloodSugar=" + bsDocs.size() + ", nurseRecords=" + nurseDocs.size()
             + ", nurseAccounts=" + acctDocs.size() + ", tubeExecutions=" + tubeDocs.size()
-            + ", orders=" + orderDocs.size());
+            + ", orders=" + orderDocs.size() + ", scores=" + scoreDocs.size());
 
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("departmentId", department != null ? department : departmentCode);
@@ -190,6 +223,7 @@ public class HandoverReportController {
         snapshot.put("bedsideRecords", normalizeDocuments(bedsideDocs));
         snapshot.put("bloodSugarRecords", normalizeDocuments(bsDocs));
         snapshot.put("orders", normalizeDocuments(orderDocs));
+        snapshot.put("scoreRecords", normalizeDocuments(scoreDocs));
         snapshot.put("tubeExecutions", normalizeDocuments(tubeDocs));
         snapshot.put("nurseRecords", normalizeDocuments(nurseDocs));
         snapshot.put("nurseAccounts", normalizeAccountDocuments(acctDocs));

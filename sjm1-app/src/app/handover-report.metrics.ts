@@ -86,8 +86,21 @@ function patientMap(snapshot: DepartmentDailySnapshot, reportEnd: number): Map<s
   const result = new Map<string, DepartmentPatient>();
   for (const patient of snapshot.patients) {
     if (dischargedFromReport(patient, reportEnd)) { continue; }
-    const id = patientId(patient);
-    if (id) { result.set(id, patient); }
+    // score/bedside.pid 可能是 id/_id/pid/hisPid/patientId/nurseRecordPid 任一别名，
+    // 全部登记到同一患者，避免按单一键查床落空。
+    const aliasKeys = [
+      patientId(patient),
+      text(patient.id),
+      text(patient._id),
+      text(patient.pid),
+      text(patient.hisPid),
+      text(patient.patientId),
+    ];
+    for (const key of aliasKeys) {
+      if (key && !result.has(key)) {
+        result.set(key, patient);
+      }
+    }
   }
   return result;
 }
@@ -117,6 +130,63 @@ function bedsideBeds(
     .filter(record => predicate(text(record.strVal)))
     .map(record => record.pid);
   return bedsFromPids(pids, patients);
+}
+
+/**
+ * score.time 为字符串，兼容 13/10 位时间戳与日期串（与床头卡 parseTimeMs 一致）。
+ * 先按原串解析（ISO/带时区），失败再把 `-` 换成 `/` 兼容 Safari 与 "yyyy-MM-dd HH:mm:ss"。
+ */
+function scoreTimeMs(value?: string): number {
+  const s = String(value ?? '').trim();
+  if (!s) { return Number.NaN; }
+  if (/^\d{13}$/.test(s)) { return Number(s); }
+  if (/^\d{10}$/.test(s)) { return Number(s) * 1000; }
+  const direct = Date.parse(s);
+  if (Number.isFinite(direct)) { return direct; }
+  const slashed = Date.parse(s.replace(/-/g, '/'));
+  return Number.isFinite(slashed) ? slashed : Number.NaN;
+}
+
+/**
+ * score 集合风险评估取床（与床头卡同源：scoreType + conclusion 高风险）。
+ * 状态型指标：取「班次结束前最近一次有效评估」判定该班次是否高风险，
+ * 与床头卡"最新一条 conclusion"一致；不要求评估时刻落在班次内
+ * （评估多为每日/每周一次，落在班次外仍应体现在其后的班次）。
+ */
+function scoreBeds(
+  snapshot: DepartmentDailySnapshot,
+  patients: Map<string, DepartmentPatient>,
+  range: ShiftRange,
+  scoreType: string,
+  predicate: (value: string) => boolean,
+): string {
+  const rangeEnd = range.end.getTime();
+  const latestByPid = new Map<string, { time: number; conclusion: string }>();
+  for (const record of snapshot.scoreRecords ?? []) {
+    if (record.valid === false) { continue; }
+    if (text(record.scoreType) !== scoreType) { continue; }
+    const ts = scoreTimeMs(record.time);
+    if (!Number.isFinite(ts) || ts >= rangeEnd) { continue; }
+    const pid = text(record.pid);
+    if (!pid) { continue; }
+    const prev = latestByPid.get(pid);
+    if (!prev || ts >= prev.time) {
+      latestByPid.set(pid, { time: ts, conclusion: text(record.conclusion) });
+    }
+  }
+  const pids = Array.from(latestByPid.entries())
+    .filter(([, item]) => predicate(item.conclusion))
+    .map(([pid]) => pid);
+  return bedsFromPids(pids, patients);
+}
+
+/**
+ * 高风险 conclusion 判定（对齐床头卡 riskLevelOf 红档）：
+ * 高风险 / 高险 / 高危 / 高度危险（含极高风险、极高度危险等前缀变体）。
+ */
+function isHighRiskConclusion(value: string): boolean {
+  const v = text(value);
+  return v.includes('高风险') || v.includes('高险') || v.includes('高危') || v.includes('高度危险');
 }
 
 /**
@@ -530,16 +600,17 @@ function calculateAutoMetricValues(
       return buildValues(range => isolationOrderBeds(snapshot, patients, range, 'orderTime', reportEnd));
     case 'removeIsolation':
       return buildValues(range => isolationOrderBeds(snapshot, patients, range, 'stopTime', reportEnd));
+    // 以下 5 项改从 score 集合提取（床头卡同源量表），不再读 bedside 参数
     case 'pressureInjuryHighRisk':
-      return buildValues(range => bedsideBeds(snapshot, patients, range, 'param_yaChuang_score', value => value.includes('高')));
+      return buildValues(range => scoreBeds(snapshot, patients, range, 'bradenScore', isHighRiskConclusion));
     case 'fallHighRisk':
-      return buildValues(range => bedsideBeds(snapshot, patients, range, 'param_score_patientFallDangerFactorV2', value => value.includes('高')));
+      return buildValues(range => scoreBeds(snapshot, patients, range, 'patientFallDangerLJRMYY', isHighRiskConclusion));
     case 'unplannedExtubationHighRisk':
-      return buildValues(range => bedsideBeds(snapshot, patients, range, 'param_score_unPlannedCGZYY', value => value.includes('高')));
+      return buildValues(range => scoreBeds(snapshot, patients, range, 'unPlannedCGZYYScore', isHighRiskConclusion));
     case 'suicideHighRisk':
-      return buildValues(range => bedsideBeds(snapshot, patients, range, 'param_score_commitSuicideScore', value => value.includes('高')));
+      return buildValues(range => scoreBeds(snapshot, patients, range, 'commitSuicideScore', isHighRiskConclusion));
     case 'incontinenceDermatitis':
-      return buildValues(range => bedsideBeds(snapshot, patients, range, 'param_score_incontinenceScore', value => value.includes('高度危险')));
+      return buildValues(range => scoreBeds(snapshot, patients, range, 'incontinenceScore', isHighRiskConclusion));
     case 'unplannedPostoperativeAdmission':
       return buildValues(range => nonPlannedAdmissionBeds(snapshot, range, reportEnd));
     case 'returnIcuWithin24Hours':

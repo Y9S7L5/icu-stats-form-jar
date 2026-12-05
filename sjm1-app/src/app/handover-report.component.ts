@@ -1178,6 +1178,7 @@ export class HandoverReportComponent implements OnInit, AfterViewInit, OnDestroy
         bedsideRecords: this.snapshot.bedsideRecords.length,
         bloodSugarRecords: this.snapshot.bloodSugarRecords.length,
         orders: this.snapshot.orders.length,
+        scoreRecords: this.snapshot.scoreRecords?.length ?? 0,
         tubeExecutions: this.snapshot.tubeExecutions.length,
         nurseRecords: this.snapshot.nurseRecords.length,
         nurseAccounts: this.snapshot.nurseAccounts.length,
