@@ -5,7 +5,7 @@ import java.util.Map;
 
 /**
  * 重症医学科文书待测表单聚合响应。
- * 行=在科患者，列=7个评估表，cells 以 pid → formKey → 单元格状态索引。
+ * 行=在科患者，列=8个评估表，cells 以 pid → formKey → 单元格状态索引。
  */
 public class AssessmentPendingResponse {
 

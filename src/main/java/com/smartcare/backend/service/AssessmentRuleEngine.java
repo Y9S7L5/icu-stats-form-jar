@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -32,6 +33,7 @@ public final class AssessmentRuleEngine {
 
     private static final long DAY_MS = 24L * 3600 * 1000;
     private static final long HOUR_4_MS = 4L * 3600 * 1000;
+    private static final long HOUR_48_MS = 48L * 3600 * 1000;
 
     private AssessmentRuleEngine() {
     }
@@ -380,5 +382,86 @@ public final class AssessmentRuleEngine {
             return makeCell(null, STATUS_PENDING, "首次启动约4小时未评分");
         }
         return makeCell(latest, STATUS_NOT_NEEDED, "当班未进行肠内营养");
+    }
+
+    // =========================================================================
+    // ⑧ 三管感染防控措施依从性监测（sggrfkcsRecord，非量表）
+    // 尿管 / 中心静脉导管·PICC·PORT 在管 → 每日评估；
+    // 气管插管·气切导管在管且（使用呼吸机 或 脱离呼吸机48h内）→ 每日评估，
+    // 持续带管但脱机超过48h → 不再评估；带管再次上机 → 恢复每日评估。
+    // 数据来源：管道管理 tubeExe + 观察项吸氧途径 param_XiYangTuJing（有创/无创=使用呼吸机）。
+    // =========================================================================
+
+    /**
+     * 三管感染防控判定输入：由服务层查 tubeExe / bedside / sggrfkcsRecord 后组装（纯数据，无 Mongo 依赖）。
+     */
+    public static final class SggrfkcsInput {
+        /** 尿管在管（当前仍置入） */
+        public final boolean urinaryCatheter;
+        /** 中心静脉导管 / PICC / PORT 在管 */
+        public final boolean vascularCatheter;
+        /** 气管插管 / 气切导管 在管 */
+        public final boolean airwayTube;
+        /** 最新吸氧途径为 有创/无创（正在使用呼吸机） */
+        public final boolean onVentNow;
+        /** 观察项中是否出现过 有创/无创 记录 */
+        public final boolean hasVentReading;
+        /** 脱离呼吸机时刻（最近一次有创/无创之后的首个非呼吸机读数），无法确定为 null */
+        public final Long weanedAtMs;
+        /** 观察项最早有效读数时刻，无读数为 null；从未记录呼吸机使用时用于48h保守判定 */
+        public final Long firstReadingMs;
+        /** 本护理日已有有效三管记录 */
+        public final boolean recordExists;
+        /** 最近有效记录的创建时刻（"yyyy-MM-dd HH:mm"，展示用），无则 null */
+        public final String recordTime;
+
+        public SggrfkcsInput(boolean urinaryCatheter, boolean vascularCatheter, boolean airwayTube,
+                             boolean onVentNow, boolean hasVentReading, Long weanedAtMs,
+                             Long firstReadingMs, boolean recordExists, String recordTime) {
+            this.urinaryCatheter = urinaryCatheter;
+            this.vascularCatheter = vascularCatheter;
+            this.airwayTube = airwayTube;
+            this.onVentNow = onVentNow;
+            this.hasVentReading = hasVentReading;
+            this.weanedAtMs = weanedAtMs;
+            this.firstReadingMs = firstReadingMs;
+            this.recordExists = recordExists;
+            this.recordTime = recordTime;
+        }
+    }
+
+    public static Cell sggrfkcs(SggrfkcsInput in, RuleContext ctx) {
+        if (in == null) return new Cell(STATUS_PENDING, "数据缺失", null, null, null);
+
+        // —— 是否需要每日评估（任一条件成立即需评估） ——
+        List<String> due = new ArrayList<>();
+        if (in.urinaryCatheter) due.add("安置尿管每日评估");
+        if (in.vascularCatheter) due.add("中心静脉导管/PICC/PORT每日评估");
+        if (in.airwayTube) {
+            if (in.onVentNow) {
+                due.add("气管导管带机每日评估");
+            } else if (in.weanedAtMs != null && ctx.nowMs - in.weanedAtMs <= HOUR_48_MS) {
+                due.add("脱离呼吸机48小时内每日评估");
+            } else if (!in.hasVentReading
+                && (in.firstReadingMs == null || ctx.nowMs - in.firstReadingMs <= HOUR_48_MS)) {
+                // 带气管导管但从未记录呼吸机使用（或观察项缺失/不足48h）：无法判定，保守按需评估
+                due.add("带气管导管呼吸机状态未确认");
+            }
+        }
+
+        if (!due.isEmpty()) {
+            if (in.recordExists) return new Cell(STATUS_EVALUATED, "", in.recordTime, null, null);
+            return new Cell(STATUS_PENDING, "今日未评估（" + String.join("；", due) + "）",
+                null, null, null);
+        }
+
+        // —— 无需评估 ——
+        String reason;
+        if (!in.airwayTube) {
+            reason = "无尿管、血管导管及气管导管";
+        } else {
+            reason = "带气管导管，脱离呼吸机超过48小时";
+        }
+        return new Cell(STATUS_NOT_NEEDED, reason, in.recordTime, null, null);
     }
 }

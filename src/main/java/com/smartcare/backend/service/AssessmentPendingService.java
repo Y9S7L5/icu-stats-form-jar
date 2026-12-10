@@ -9,12 +9,14 @@ import com.smartcare.backend.hljld.HljldUtils;
 import org.bson.Document;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -22,7 +24,7 @@ import java.util.*;
 
 /**
  * 重症医学科文书待测表单聚合服务。
- * 5 次批量 Mongo 查询（全部 pid in），规则统一交给 AssessmentRuleEngine。
+ * 多次批量 Mongo 查询（全部 pid in），规则统一交给 AssessmentRuleEngine。
  */
 @Service
 public class AssessmentPendingService {
@@ -33,6 +35,20 @@ public class AssessmentPendingService {
 
     /** 肠内营养执行回看窗口（覆盖"首次启动4小时"判定） */
     private static final long ENTERAL_LOOKBACK_MS = 7L * 24 * 3600 * 1000;
+
+    /** 呼吸机观察项（param_XiYangTuJing）回看窗口：覆盖脱机48h判定与"从未记录"保守分支 */
+    private static final long VENT_LOOKBACK_MS = 14L * 24 * 3600 * 1000;
+
+    /** 三管之尿管 */
+    private static final Set<String> TUBE_URINARY = Set.of("尿管");
+    /** 三管之血管导管：中心静脉导管、PICC、PORT（输液港/上臂港/胸壁港） */
+    private static final Set<String> TUBE_VASCULAR =
+        Set.of("中心静脉导管", "PICC管", "输液港", "上臂港", "胸壁港");
+    /** 三管之气道导管 */
+    private static final Set<String> TUBE_AIRWAY = Set.of("气管插管", "气切导管");
+
+    /** 使用呼吸机的吸氧途径取值（观察项 param_XiYangTuJing 的 strVal） */
+    private static final Set<String> VENT_VALUES = Set.of("有创", "无创");
 
     private final MongoTemplate mongoTemplate;
 
@@ -61,6 +77,12 @@ public class AssessmentPendingService {
         forms.add(def("toleranceForm", "肠内营养耐受性评分表（适用于胃管鼻饲泵入者）", "toleranceScoreV2",
             "首次评估：首次启动肠内营养4小时左右评估；当班结束的肠内营养，在肠内营养结束之前评估（需并完成速度和措施填写）；"
                 + "当班班次未进行肠内营养的，则不需要进行肠内营养评分。"));
+        forms.add(def("sggrfkcsForm", "三管感染防控措施依从性监测", null,
+            "安置有尿管者，每日评估；安置有中心静脉导管、PICC、PORT导管者，每日评估；"
+                + "安置有经口气管插管且使用呼吸机者，或者安置有气切导管且使用呼吸机者，每日评估；"
+                + "安置有经口气管插管或者气切导管者，脱离呼吸机48小时内，须每日评估，持续带管状态，脱离呼吸机超过48小时，则不再评估；"
+                + "若带管状态下，再次使用呼吸机，则每日评估，再次脱离呼吸机48小时内评估，超过48小时则不再评估。"
+                + "（提取来源：管道管理 tubeExe；呼吸机使用取观察项 param_XiYangTuJing 有创/无创）"));
         return forms;
     }
 
@@ -139,9 +161,11 @@ public class AssessmentPendingService {
         }
         Set<String> candidateKeys = keyToPrimary.keySet();
 
-        // ── 2. 评分记录：一次查回全部 pid × 7 scoreType ──
+        // ── 2. 评分记录：一次查回全部 pid × 各 scoreType（三管等非量表表单无 scoreType，跳过） ──
         List<String> scoreTypes = new ArrayList<>();
-        for (FormDef f : forms) scoreTypes.add(f.getScoreType());
+        for (FormDef f : forms) {
+            if (f.getScoreType() != null && !f.getScoreType().isEmpty()) scoreTypes.add(f.getScoreType());
+        }
         Query scoreQuery = new Query(Criteria.where("pid").in(candidateKeys)
             .and("scoreType").in(scoreTypes)
             .and("valid").is(true));
@@ -225,7 +249,114 @@ public class AssessmentPendingService {
             }
         }
 
-        // ── 5. 逐患者 × 7 表单计算 ──
+        // ── 6. 三管感染防控（sggrfkcsForm）：tubeExe 置管 + bedside 吸氧途径 + 本护理日三管记录 ──
+
+        // 6.1 管道管理：尿管 / 中心静脉导管·PICC·PORT / 气管插管·气切（在管与否在内存按起止时间判定）
+        Set<String> tubeTypes = new LinkedHashSet<>();
+        tubeTypes.addAll(TUBE_URINARY);
+        tubeTypes.addAll(TUBE_VASCULAR);
+        tubeTypes.addAll(TUBE_AIRWAY);
+        Query tubeQuery = new Query(Criteria.where("pid").in(candidateKeys)
+            .and("type").in(tubeTypes)
+            .and("valid").ne(false)
+            .and("status").ne("invalid"));
+        tubeQuery.fields()
+            .include("pid").include("type").include("startTime").include("endTime");
+        List<Document> tubeDocs = mongoTemplate.find(tubeQuery, Document.class, "tubeExe");
+
+        // 6.2 观察项吸氧途径（呼吸机使用判定）：有创/无创=使用呼吸机，按 time 升序回看14天
+        Query ventQuery = new Query(Criteria.where("pid").in(candidateKeys)
+            .and("code").is("param_XiYangTuJing")
+            .and("time").gte(new Date(now.toEpochMilli() - VENT_LOOKBACK_MS))
+            .and("time").lte(nowDate)
+            .and("valid").ne(false));
+        ventQuery.fields().include("pid").include("time").include("strVal");
+        ventQuery.with(Sort.by(Sort.Direction.ASC, "time"));
+        List<Document> ventDocs = mongoTemplate.find(ventQuery, Document.class, "bedside");
+
+        // 6.3 本护理日三管记录：recordDate 存量有 "yyyy-MM-dd" 与 "yyyy-MM-ddTHH:mm" 两种格式，
+        //     按字典序区间匹配 [护理日, 自然日+1)（00:00–07:00 归前一护理日，自然日=护理日+1）
+        LocalDate ndDate = now.atZone(ZONE).minusHours(7).toLocalDate();
+        LocalDate calDate = now.atZone(ZONE).toLocalDate();
+        Query sgRecordQuery = new Query(Criteria.where("pid").in(candidateKeys)
+            .and("valid").is(true)
+            .and("recordDate").gte(ndDate.toString()).lt(calDate.plusDays(1).toString()));
+        sgRecordQuery.fields().include("pid").include("recordDate").include("createdAt");
+        List<Document> sgRecordDocs = mongoTemplate.find(sgRecordQuery, Document.class, "sggrfkcsRecord");
+
+        // 6.4 组装每患者在管状态
+        long nowMs = now.toEpochMilli();
+        Map<String, Boolean> urinaryByPid = new HashMap<>();
+        Map<String, Boolean> vascularByPid = new HashMap<>();
+        Map<String, Boolean> airwayByPid = new HashMap<>();
+        for (Document d : tubeDocs) {
+            String primary = keyToPrimary.get(str(d.get("pid")));
+            if (primary == null) continue;
+            String type = str(d.get("type"));
+            if (type == null) continue;
+            double startMs = HljldUtils.databaseTimeValue(d.get("startTime"));
+            double endMs = HljldUtils.databaseTimeValue(d.get("endTime"));
+            // 在管 = 置入时间≤当前（缺失视为早已置入）且 无拔管记录（有 endTime 即表示已拔管）
+            boolean active = (Double.isNaN(startMs) || startMs <= nowMs)
+                && Double.isNaN(endMs);
+            if (!active) continue;
+            if (TUBE_URINARY.contains(type)) urinaryByPid.put(primary, true);
+            else if (TUBE_VASCULAR.contains(type)) vascularByPid.put(primary, true);
+            else if (TUBE_AIRWAY.contains(type)) airwayByPid.put(primary, true);
+        }
+
+        // 6.5 组装每患者呼吸机状态（读数已按 time 升序）
+        Map<String, List<Document>> ventByPid = new LinkedHashMap<>();
+        for (Document d : ventDocs) {
+            String primary = keyToPrimary.get(str(d.get("pid")));
+            if (primary == null) continue;
+            ventByPid.computeIfAbsent(primary, k -> new ArrayList<>()).add(d);
+        }
+        Map<String, boolean[]> ventStateByPid = new HashMap<>(); // [onVentNow, hasVent]
+        Map<String, Long> weanedAtByPid = new HashMap<>();
+        Map<String, Long> firstReadingByPid = new HashMap<>();
+        for (Map.Entry<String, List<Document>> e : ventByPid.entrySet()) {
+            boolean onVentNow = false;
+            boolean hasVent = false;
+            long lastVentMs = -1;
+            Long weanedAt = null;
+            Long firstReading = null;
+            for (Document d : e.getValue()) {
+                double t = HljldUtils.databaseTimeValue(d.get("time"));
+                if (Double.isNaN(t)) continue;
+                String v = str(d.get("strVal"));
+                if (v == null || v.isEmpty()) continue; // 空值读数不参与状态机
+                if (firstReading == null) firstReading = (long) t;
+                if (VENT_VALUES.contains(v)) {
+                    hasVent = true;
+                    onVentNow = true;
+                    lastVentMs = (long) t;
+                    weanedAt = null; // 再次上机：脱机时刻重置
+                } else {
+                    if (lastVentMs >= 0 && weanedAt == null) weanedAt = (long) t;
+                    onVentNow = false;
+                }
+            }
+            ventStateByPid.put(e.getKey(), new boolean[]{onVentNow, hasVent});
+            if (weanedAt != null) weanedAtByPid.put(e.getKey(), weanedAt);
+            if (firstReading != null) firstReadingByPid.put(e.getKey(), firstReading);
+        }
+
+        // 6.6 组装本护理日三管记录（保留最新 createdAt 作展示时间）
+        Set<String> sgPidsWithRecord = new HashSet<>();
+        Map<String, Object> sgLatestCreatedAt = new HashMap<>();
+        for (Document d : sgRecordDocs) {
+            String primary = keyToPrimary.get(str(d.get("pid")));
+            if (primary == null) continue;
+            sgPidsWithRecord.add(primary);
+            double t = HljldUtils.databaseTimeValue(d.get("createdAt"));
+            if (Double.isNaN(t)) continue;
+            Object prev = sgLatestCreatedAt.get(primary);
+            double prevMs = prev == null ? Double.NaN : HljldUtils.databaseTimeValue(prev);
+            if (Double.isNaN(prevMs) || t > prevMs) sgLatestCreatedAt.put(primary, d.get("createdAt"));
+        }
+
+        // ── 5. 逐患者 × 8 表单计算 ──
         for (PatientRow row : patients) {
             String pid = row.getId();
             Map<String, List<Score>> byType = scoresByPid.getOrDefault(pid, Collections.emptyMap());
@@ -235,8 +366,24 @@ public class AssessmentPendingService {
                 Boolean.TRUE.equals(enteralInShiftByPid.get(pid)),
                 firstEnteralByPid.get(pid));
 
+            boolean[] ventState = ventStateByPid.get(pid);
+            AssessmentRuleEngine.SggrfkcsInput sgInput = new AssessmentRuleEngine.SggrfkcsInput(
+                Boolean.TRUE.equals(urinaryByPid.get(pid)),
+                Boolean.TRUE.equals(vascularByPid.get(pid)),
+                Boolean.TRUE.equals(airwayByPid.get(pid)),
+                ventState != null && ventState[0],
+                ventState != null && ventState[1],
+                weanedAtByPid.get(pid),
+                firstReadingByPid.get(pid),
+                sgPidsWithRecord.contains(pid),
+                formatTime(sgLatestCreatedAt.get(pid)));
+
             Map<String, Cell> rowCells = new LinkedHashMap<>();
             for (FormDef f : forms) {
+                if ("sggrfkcsForm".equals(f.getKey())) {
+                    rowCells.put(f.getKey(), AssessmentRuleEngine.sggrfkcs(sgInput, ctx));
+                    continue;
+                }
                 List<Score> records = byType.getOrDefault(f.getScoreType(), Collections.emptyList());
                 rowCells.put(f.getKey(), evaluate(f.getKey(), records, ctx));
             }
