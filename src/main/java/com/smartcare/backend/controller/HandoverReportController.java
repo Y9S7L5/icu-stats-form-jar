@@ -12,6 +12,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import com.smartcare.backend.config.DatacenterMongo;
+import com.smartcare.backend.service.IadEventService;
 
 @RestController
 @RequestMapping("/api/v1/icu/handover-report")
@@ -20,6 +21,7 @@ public class HandoverReportController {
 
     private final MongoTemplate mongoTemplate;
     private final DatacenterMongo datacenterMongo;
+    private final IadEventService iadEventService;
 
     /** DataCenter 库中医嘱集合候选名称（VI_ICU_ZYYZ 同步） */
     private static final String[] ORDER_COLLECTIONS = {"order", "orders", "VI_ICU_ZYYZ", "vi_icu_zyyz"};
@@ -27,16 +29,18 @@ public class HandoverReportController {
     /**
      * 交班风险指标对应的 score 集合 scoreType（与床头卡量表一致）：
      * 压力性损伤=bradenScore，跌倒/坠床=patientFallDangerLJRMYY，意外拔管=unPlannedCGZYYScore，
-     * 自杀=commitSuicideScore，失禁性皮炎=incontinenceScore。
+     * 自杀=commitSuicideScore，失禁性皮炎=incontinenceScore（已改走对端接口，仅作调阅失败时的降级口径）。
      */
     private static final String[] RISK_SCORE_TYPES = {
         "bradenScore", "patientFallDangerLJRMYY", "unPlannedCGZYYScore",
         "commitSuicideScore", "incontinenceScore"
     };
 
-    public HandoverReportController(MongoTemplate mongoTemplate, DatacenterMongo datacenterMongo) {
+    public HandoverReportController(MongoTemplate mongoTemplate, DatacenterMongo datacenterMongo,
+                                    IadEventService iadEventService) {
         this.mongoTemplate = mongoTemplate;
         this.datacenterMongo = datacenterMongo;
+        this.iadEventService = iadEventService;
     }
 
     @GetMapping("/daily")
@@ -208,12 +212,17 @@ public class HandoverReportController {
         ));
         Document draftDoc = mongoTemplate.findOne(draftQuery, Document.class, "handoverDrafts");
 
+        // 失禁性皮炎：对端护理系统接口调阅（报表日+次日两天，班次过滤在前端）。
+        // 仅在调阅成功时下发 iadEvents 字段；失败时不下发，前端降级回 score 口径。
+        List<Map<String, Object>> iadEvents = iadEventService.fetchEvents(reportDate);
+
         System.out.println("[HANDOVER] department=" + department + ", departmentCode=" + departmentCode
             + ", dayStart=" + dayStart + ", dayEnd=" + dayEnd
             + ", patients=" + patientDocs.size() + ", bedside=" + bedsideDocs.size()
             + ", bloodSugar=" + bsDocs.size() + ", nurseRecords=" + nurseDocs.size()
             + ", nurseAccounts=" + acctDocs.size() + ", tubeExecutions=" + tubeDocs.size()
-            + ", orders=" + orderDocs.size() + ", scores=" + scoreDocs.size());
+            + ", orders=" + orderDocs.size() + ", scores=" + scoreDocs.size()
+            + ", iadEvents=" + (iadEvents != null ? iadEvents.size() : "unavailable"));
 
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("departmentId", department != null ? department : departmentCode);
@@ -224,6 +233,9 @@ public class HandoverReportController {
         snapshot.put("bloodSugarRecords", normalizeDocuments(bsDocs));
         snapshot.put("orders", normalizeDocuments(orderDocs));
         snapshot.put("scoreRecords", normalizeDocuments(scoreDocs));
+        if (iadEvents != null) {
+            snapshot.put("iadEvents", iadEvents);
+        }
         snapshot.put("tubeExecutions", normalizeDocuments(tubeDocs));
         snapshot.put("nurseRecords", normalizeDocuments(nurseDocs));
         snapshot.put("nurseAccounts", normalizeAccountDocuments(acctDocs));

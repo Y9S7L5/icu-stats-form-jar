@@ -1,6 +1,7 @@
 import {
   DepartmentDailySnapshot,
   DepartmentPatient,
+  IadEvent,
   MetricRow,
   OrderRecord,
   SAFETY_REPORT_SCHEMA,
@@ -187,6 +188,59 @@ function scoreBeds(
 function isHighRiskConclusion(value: string): boolean {
   const v = text(value);
   return v.includes('高风险') || v.includes('高险') || v.includes('高危') || v.includes('高度危险');
+}
+
+/** 取字符串中的床号数字（"18床"/"18" → "18"），用于床号匹配 */
+function bedDigits(value: unknown): string {
+  const match = text(value).match(/\d+(?:\.\d+)?/);
+  return match ? match[0] : '';
+}
+
+/**
+ * 失禁性皮炎：数据来自对端护理系统接口（后端按报表日调阅后注入 snapshot.iadEvents），
+ * 口径为「事件发生」——DRQSJ 落在哪个班次就计入哪个班次，不再看 score 评估结论。
+ *
+ * 事件 → 本科患者的匹配：
+ *   1. CZYH 是住院号，只对 patient.mrn 匹配（不按 id/pid 等患者ID别名匹配）；
+ *      有住院号但对不上 = 该患者当前不在本科在科名单，事件丢弃，避免张冠李戴；
+ *   2. CZYH 缺失时才退回 CCH 床号数字 → hisBed/bedNo；
+ *   3. 再退 CXM 姓名，且仅在科内唯一时采用（重名不认）。
+ */
+function iadBeds(
+  snapshot: DepartmentDailySnapshot,
+  patients: Map<string, DepartmentPatient>,
+  range: ShiftRange,
+): string {
+  const events: IadEvent[] = snapshot.iadEvents ?? [];
+  if (events.length === 0) { return ''; }
+
+  // patients 以患者关联键多别名登记，按对象去重得到科内患者清单
+  const deptPatients = Array.from(new Set(patients.values()));
+  const byMrn = new Map<string, DepartmentPatient>();
+  const byBed = new Map<string, DepartmentPatient>();
+  const byName = new Map<string, DepartmentPatient | null>(); // null = 重名，不参与匹配
+  for (const patient of deptPatients) {
+    const mrn = text(patient.mrn);
+    if (mrn && !byMrn.has(mrn)) { byMrn.set(mrn, patient); }
+    const bed = bedDigits(patient.hisBed ?? patient.bedNo);
+    if (bed && !byBed.has(bed)) { byBed.set(bed, patient); }
+    const name = text(patient.name);
+    if (name) { byName.set(name, byName.has(name) ? null : patient); }
+  }
+
+  const beds: string[] = [];
+  for (const event of events) {
+    const ts = scoreTimeMs(event.DRQSJ);
+    if (!Number.isFinite(ts) || ts < range.start.getTime() || ts >= range.end.getTime()) { continue; }
+    const mrn = text(event.CZYH);
+    const patient = mrn
+      ? byMrn.get(mrn) ?? null
+      : byBed.get(bedDigits(event.CCH)) ?? byName.get(text(event.CXM)) ?? null;
+    if (!patient) { continue; }
+    const bed = patientBed(patient);
+    if (bed) { beds.push(bed); }
+  }
+  return formatBeds(beds);
 }
 
 /**
@@ -610,7 +664,11 @@ function calculateAutoMetricValues(
     case 'suicideHighRisk':
       return buildValues(range => scoreBeds(snapshot, patients, range, 'commitSuicideScore', isHighRiskConclusion));
     case 'incontinenceDermatitis':
-      return buildValues(range => scoreBeds(snapshot, patients, range, 'incontinenceScore', isHighRiskConclusion));
+      // 主口径：对端接口事件（后端按报表日调阅，切日期会重新调阅）；
+      // iadEvents 缺失（调阅失败/旧后端）时降级回 score 集合的 incontinenceScore 口径
+      return buildValues(range => snapshot.iadEvents
+        ? iadBeds(snapshot, patients, range)
+        : scoreBeds(snapshot, patients, range, 'incontinenceScore', isHighRiskConclusion));
     case 'unplannedPostoperativeAdmission':
       return buildValues(range => nonPlannedAdmissionBeds(snapshot, range, reportEnd));
     case 'returnIcuWithin24Hours':

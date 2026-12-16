@@ -233,6 +233,21 @@ export interface HandoverDraft {
   fieldVersions?: FieldVersions;
 }
 
+/**
+ * 失禁性皮炎事件：对端护理管理系统 v_ae_other_wound_icu 分页接口返回行。
+ * 后端按 [报表日, 报表日+2) 调阅后注入快照，班次过滤在前端做。
+ */
+export interface IadEvent {
+  /** 记录日期时间 "yyyy-MM-dd HH:mm:ss" */
+  DRQSJ?: string;
+  /** 住院号（对端字段，只对 patient.mrn 匹配，不按患者ID别名匹配） */
+  CZYH?: string;
+  /** 姓名 */
+  CXM?: string;
+  /** 床号（不带"床"字，如 "18"） */
+  CCH?: string;
+}
+
 export interface DepartmentDailySnapshot {
   departmentId: string;
   departmentName: string;
@@ -241,8 +256,13 @@ export interface DepartmentDailySnapshot {
   bedsideRecords: BedsideRecord[];
   bloodSugarRecords: BloodSugarRecord[];
   orders: OrderRecord[];
-  /** 风险评估 score 记录（压力性损伤/跌倒/意外拔管/自杀/失禁性皮炎） */
+  /** 风险评估 score 记录（压力性损伤/跌倒/意外拔管/自杀；失禁性皮炎已改走 iadEvents） */
   scoreRecords?: ScoreRecord[];
+  /**
+   * 失禁性皮炎事件（对端接口）。仅在后端调阅成功时存在；
+   * 字段缺失（调阅失败/旧后端）时指标降级回 scoreRecords 的 incontinenceScore 口径。
+   */
+  iadEvents?: IadEvent[];
   tubeExecutions: TubeExecution[];
   nurseRecords: NurseRecord[];
   nurseAccounts: NurseAccount[];
