@@ -265,10 +265,11 @@ public class AssessmentPendingService {
         List<Document> tubeDocs = mongoTemplate.find(tubeQuery, Document.class, "tubeExe");
 
         // 6.2 观察项吸氧途径（呼吸机使用判定）：有创/无创=使用呼吸机，按 time 升序回看14天
+        // 注意：同一字段的 gte/lte 必须链在同一个 and("time") 上，重复 and("time") 会因
+        // Document 不能有重复键抛 InvalidMongoDbApiUsageException
         Query ventQuery = new Query(Criteria.where("pid").in(candidateKeys)
             .and("code").is("param_XiYangTuJing")
-            .and("time").gte(new Date(now.toEpochMilli() - VENT_LOOKBACK_MS))
-            .and("time").lte(nowDate)
+            .and("time").gte(new Date(now.toEpochMilli() - VENT_LOOKBACK_MS)).lte(nowDate)
             .and("valid").ne(false));
         ventQuery.fields().include("pid").include("time").include("strVal");
         ventQuery.with(Sort.by(Sort.Direction.ASC, "time"));
