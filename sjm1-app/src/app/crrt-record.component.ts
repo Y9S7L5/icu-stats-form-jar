@@ -328,14 +328,16 @@ export class CrrtRecordComponent implements OnInit, OnDestroy, AfterViewChecked 
     return '';
   }
 
-  /**
-   * 签名向前继承：取当前列时间之前最近一条 param_Yishi 记录。
-   * 不要求签名时间恰好等于某个数据列时间点，场次开始前的签名同样继承
-   * （如上机前 18:00 签名 → 18:30/18:40 列均显示），与 ECMO/IABP/亚低温等表单一致。
-   */
   signatureAtForSession(instant: number | undefined, session: CrrtSession | null): string {
-    if (!session) return '';
-    return this.signatureAt(instant);
+    if (instant === undefined || !Number.isFinite(instant) || !session) return '';
+    const sessionInstants = new Set(session.allTimeInstants);
+    for (let i = this.yishiRecords.length - 1; i >= 0; i--) {
+      const s = this.yishiRecords[i];
+      if (s.instant <= instant && sessionInstants.has(s.instant) && s.editUser) {
+        return this.accountNameMap.get(s.editUser) || '';
+      }
+    }
+    return '';
   }
 
   private normalizeTreatmentStatus(records: BedsideRecord[]): CrrtStatusPoint[] {
