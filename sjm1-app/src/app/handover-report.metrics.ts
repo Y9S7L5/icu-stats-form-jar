@@ -133,6 +133,68 @@ function bedsideBeds(
   return bedsFromPids(pids, patients);
 }
 
+/** 汇总大便次数 bedside code */
+const STOOL_SUMMARY_CODE = 'param_汇总大便次数';
+
+/** 未解大便判定：0次 或 0/E（E 大小写不敏感） */
+function isZeroStoolCount(value: string): boolean {
+  const v = text(value);
+  return v === '0' || v.toUpperCase() === '0/E';
+}
+
+/**
+ * 3天未解大便（仅夜班列展示床号）。
+ *
+ * 「一天」= 护理日（08:00 ~ 次日08:00），与报表班次结构一致；后端 bedsideRecords
+ * 查询窗口恰好是 前天08:00 ~ 次日08:00，正好覆盖 前天/昨天/今天 三个护理日。
+ *
+ * 滚动窗口规则（对应需求「当出现0或0/E之后就判断前面两天是否也是0或0/E」）：
+ * - 三个护理日的 param_汇总大便次数（取当日最后一条）均为0或0/E → 报表日当天夜班列展示床号；
+ * - 第4天仍为0/0/E → 下一张报表继续展示（窗口整体前移一天）；
+ * - 某天不是0/0/E 或当天无该记录 → 断开，不再展示，直到重新攒满连续3天。
+ */
+function noDefecationThreeDaysBeds(
+  snapshot: DepartmentDailySnapshot,
+  patients: Map<string, DepartmentPatient>,
+  ranges: Record<ShiftKey, ShiftRange>,
+): string {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const day3Start = ranges.day.start.getTime();   // 报表日 08:00
+  const windowStart = day3Start - 2 * dayMs;      // 前天 08:00
+  const windowEnd = ranges.night.end.getTime();   // 次日 08:00（夜班结束）
+
+  // pid → 护理日序号(0=前天,1=昨天,2=今天) → 当日最后一条汇总值
+  const latestByPid = new Map<string, Map<number, { time: number; value: string }>>();
+  for (const record of snapshot.bedsideRecords) {
+    if (record.valid === false) { continue; }
+    if (record.code !== STOOL_SUMMARY_CODE) { continue; }
+    const ts = timestamp(record.time);
+    if (!Number.isFinite(ts) || ts < windowStart || ts >= windowEnd) { continue; }
+    const pid = text(record.pid);
+    if (!pid) { continue; }
+    const dayIndex = Math.floor((ts - windowStart) / dayMs);
+    let perDay = latestByPid.get(pid);
+    if (!perDay) {
+      perDay = new Map();
+      latestByPid.set(pid, perDay);
+    }
+    const prev = perDay.get(dayIndex);
+    if (!prev || ts >= prev.time) {
+      perDay.set(dayIndex, { time: ts, value: text(record.strVal) });
+    }
+  }
+
+  const pids: string[] = [];
+  for (const [pid, perDay] of latestByPid) {
+    const threeDaysZero = [0, 1, 2].every(d => {
+      const item = perDay.get(d);
+      return !!item && isZeroStoolCount(item.value);
+    });
+    if (threeDaysZero) { pids.push(pid); }
+  }
+  return bedsFromPids(pids, patients);
+}
+
 /**
  * score.time 为字符串，兼容 13/10 位时间戳与日期串（与床头卡 parseTimeMs 一致）。
  * 先按原串解析（ISO/带时区），失败再把 `-` 换成 `/` 兼容 Safari 与 "yyyy-MM-dd HH:mm:ss"。
@@ -675,6 +737,9 @@ function calculateAutoMetricValues(
       return buildValues(range => returnIcuBeds(snapshot, range, 0, 24, reportEnd));
     case 'returnIcuWithin48Hours':
       return buildValues(range => returnIcuBeds(snapshot, range, 24, 48, reportEnd));
+    case 'noDefecationThreeDays':
+      // 连续3个护理日汇总大便次数均为0或0/E：仅夜班列展示床号（第4天仍为0继续展示）
+      return { day: '', evening: '', night: noDefecationThreeDaysBeds(snapshot, patients, ranges) };
     default:
       return null;
   }

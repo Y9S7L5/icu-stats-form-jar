@@ -381,11 +381,12 @@ export const SAFETY_REPORT_SCHEMA: SafetyMetricDefinition[] = [
     valueType: 'text',
   },
   {
+    // 自动：bedside param_汇总大便次数 连续3个护理日均为0或0/E，仅夜班列展示床号
     key: 'noDefecationThreeDays',
     category: '患者安全',
     label: '3天未解大便',
-    mode: 'manual',
-    valueType: 'text',
+    mode: 'auto',
+    valueType: 'beds',
   },
   {
     key: 'bladderIrrigation',
