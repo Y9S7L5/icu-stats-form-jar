@@ -1564,8 +1564,11 @@ public final class HljldUtils {
     public static boolean isRenderableDrugExecution(Document item) {
         if (item == null) return false;
         String status = strOrNull(item, "status");
-        // 只保留 working（执行中）和 finished（已完成），排除 invalid（无效）和 ready（未执行）
-        if (!"working".equalsIgnoreCase(status) && !"finished".equalsIgnoreCase(status)) return false;
+        // 只保留 working（执行中）、finished（已完成）和 paused（暂停中，已执行过、有给药历史），
+        // 排除 invalid（无效）和 ready（未执行）
+        if (!"working".equalsIgnoreCase(status)
+            && !"finished".equalsIgnoreCase(status)
+            && !"paused".equalsIgnoreCase(status)) return false;
         if (strOrNull(item, "startTime") == null) {
             log.info("[hljld] 药物记录被过滤: startTime为空, id={}, status={}, drugName={}",
                 item.get("_id"), status, drugDisplayName(item));
